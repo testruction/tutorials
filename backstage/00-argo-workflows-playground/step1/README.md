@@ -1,5 +1,11 @@
 # Environment
 
+The initialization ends with the startup statistics and the status of the playground. Display them again at any time.
+
+```bash
+playground-status
+```{{exec}}
+
 Backstage runs in the `backstage` namespace.
 
 ```bash
