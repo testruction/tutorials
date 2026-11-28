@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Starts runs of the simulated workflows of the playground, for demos.
+#
+#   demo-run list                                  list the workflows
+#   demo-run <workflow> [outcome] [count]          start <count> runs (default 1)
+#   demo-run all [outcome]                         start one run of every workflow
+#   demo-run mix [count]                           start <count> runs (default 10) of random workflows and outcomes
+#
+# outcome: random (default), success or failure
+set -euo pipefail
+
+NAMESPACE=demo
+OUTCOMES='random success failure'
+
+usage() {
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+}
+
+workflows() {
+  kubectl -n "${NAMESPACE}" get workflowtemplates -o name | cut -d / -f 2 | grep -vx toolkit
+}
+
+submit() {
+  local workflow=$1 outcome=$2
+  argo submit -n "${NAMESPACE}" --from "workflowtemplate/${workflow}" \
+    --generate-name "${workflow}-${outcome}-" \
+    -p "outcome=${outcome}" \
+    -l "app=${workflow},outcome=${outcome}" \
+    -o name
+}
+
+check_outcome() {
+  [[ " ${OUTCOMES} " == *" $1 "* ]] || { echo "Unknown outcome '$1', expected one of: ${OUTCOMES}" >&2; exit 1; }
+}
+
+case "${1:-}" in
+  '' | -h | --help)
+    usage
+    ;;
+  list)
+    workflows
+    ;;
+  all)
+    outcome=${2:-random}
+    check_outcome "${outcome}"
+    for workflow in $(workflows); do
+      submit "${workflow}" "${outcome}"
+    done
+    ;;
+  mix)
+    count=${2:-10}
+    mapfile -t all < <(workflows)
+    read -r -a outcomes <<< "${OUTCOMES}"
+    for _ in $(seq 1 "${count}"); do
+      submit "${all[RANDOM % ${#all[@]}]}" "${outcomes[RANDOM % ${#outcomes[@]}]}"
+    done
+    ;;
+  *)
+    workflow=$1 outcome=${2:-random} count=${3:-1}
+    workflows | grep -qx "${workflow}" || { echo "Unknown workflow '${workflow}', see: demo-run list" >&2; exit 1; }
+    check_outcome "${outcome}"
+    for _ in $(seq 1 "${count}"); do
+      submit "${workflow}" "${outcome}"
+    done
+    ;;
+esac

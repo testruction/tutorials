@@ -3,6 +3,8 @@ version: '3'
 
 vars:
   ARGO_WORKFLOWS_PORT: 2746
+  ARGO_WORKFLOWS_CHART_VERSION: 2.0.18
+  ARGO_WORKFLOWS_VERSION: 4.1.6
   BACKSTAGE_CHART_VERSION: 2.11.0
 
 tasks:
@@ -10,6 +12,7 @@ tasks:
     desc: Provision the tutorial environment
     cmds:
       - task: install:helm
+      - task: install:argo-cli
       - task: deploy:metallb
       - task: deploy:argo-workflows
       - task: deploy:apps
@@ -26,6 +29,14 @@ tasks:
       - curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
       - ln -sf /usr/local/bin/helm /usr/bin/helm
       - touch /ks/.helm_finished
+
+  install:argo-cli:
+    desc: Install the Argo Workflows command line (same version as the server)
+    cmds:
+      - curl -fsSL https://github.com/argoproj/argo-workflows/releases/download/v{{.ARGO_WORKFLOWS_VERSION}}/argo-linux-amd64.gz | gunzip | sudo tee /usr/local/bin/argo > /dev/null
+      - sudo chmod +x /usr/local/bin/argo
+      - argo version --short
+      - touch /ks/.argo-cli_finished
 
   deploy:metallb:
     desc: Deploy MetalLB and give it the host IP address as address pool
@@ -65,11 +76,15 @@ tasks:
       - helm repo update
       - |
           helm upgrade --install argo-workflows argo/argo-workflows \
+            --version {{.ARGO_WORKFLOWS_CHART_VERSION}} \
             --namespace argo --create-namespace --wait \
             --values - <<EOF
           crds:
             # Minified CRDs: no pre-install hook job
             full: false
+          controller:
+            # At most 8 workflows run at a time, the others wait: keeps the single node responsive
+            parallelism: 8
           server:
             # "server": the web console needs no login. "client": the Backstage plugin sends a service account token.
             authModes:
@@ -84,10 +99,42 @@ tasks:
       - touch /ks/.argo-workflows_finished
 
   deploy:demo:
-    desc: Run the demo workflows (a cron pipeline and a failing workflow)
+    desc: Deploy the simulated delivery, operations and agentic workflows
     cmds:
       - kubectl apply -f ${HOME}/deploy/argo-workflows/demo-rbac.yaml
-      - kubectl apply -f ${HOME}/deploy/argo-workflows/cron-workflow.yaml
+      - kubectl apply -f ${HOME}/deploy/argo-workflows/toolkit.yaml
+      - |
+          kubectl apply \
+            -f ${HOME}/deploy/argo-workflows/cron-workflow.yaml \
+            -f ${HOME}/deploy/argo-workflows/ops-workflows.yaml \
+            -f ${HOME}/deploy/argo-workflows/agentic-workflows.yaml
+      - |
+          # One successful and one failed run of each workflow, without waiting for the schedules
+          for template in nightly-backup db-migration \
+            code-review-agent incident-triage-agent docs-writer-agent support-ticket-agent \
+            data-analysis-agent dependency-upgrade-agent research-agent
+          do
+            for outcome in success failure
+            do
+              kubectl create -f - <<EOF
+          apiVersion: argoproj.io/v1alpha1
+          kind: Workflow
+          metadata:
+            generateName: ${template}-${outcome}-
+            namespace: demo
+            labels:
+              app: ${template}
+              outcome: ${outcome}
+          spec:
+            workflowTemplateRef:
+              name: ${template}
+            arguments:
+              parameters:
+                - name: outcome
+                  value: ${outcome}
+          EOF
+            done
+          done
       - kubectl create -f ${HOME}/deploy/argo-workflows/failing-workflow.yaml
       - touch /ks/.demo_finished
 

@@ -38,6 +38,8 @@ catalog:
     # Mount the catalog entities of the playground in this directory
     - type: file
       target: ./catalog/catalog-info.yaml
+      rules:
+        - allow: [Component, System, API, Resource, Group, User]
 argoWorkflows:
   defaultInstance: main
   instances:

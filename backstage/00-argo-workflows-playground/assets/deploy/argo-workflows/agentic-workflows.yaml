@@ -1,0 +1,531 @@
+# Simulated agentic workflows of the agent-platform system.
+#
+# Each agent is a WorkflowTemplate, started on a schedule by a CronWorkflow
+# (random outcome), and once with each of the success and failure outcomes by
+# the Taskfile. The Backstage plugin finds the runs of an agent with the label
+# app=<agent>.
+#
+# Agent                    Pattern                                   Fails (outcome failure)
+# code-review-agent        parallel checks, reflection loop          security scan finds a CVE
+# incident-triage-agent    context gathering, confidence branch      cannot read the pod logs
+# docs-writer-agent        fan-out / fan-in over a dynamic list      docs storage quota exceeded
+# support-ticket-agent     retrieval (RAG), guardrail                guardrail blocks the reply
+# data-analysis-agent      self-correction loop (text to SQL)        no valid query in 3 attempts
+# dependency-upgrade-agent plan, fan-out, human approval             tests fail after the upgrade
+# research-agent           parallel search, citation check           claims without a source
+
+# ---- code-review-agent ---------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: code-review-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: review
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: code-review-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: review
+      dag:
+        tasks:
+          - name: fetch-diff
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: git-diff}]}
+          - name: plan
+            dependencies: [fetch-diff]
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Plan the review of the pull request}]}
+          - name: lint
+            dependencies: [plan]
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: lint}, {name: failure-rate, value: '10'}]}
+          - name: unit-tests
+            dependencies: [plan]
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: unit-tests}, {name: failure-rate, value: '20'}]}
+          - name: security-scan
+            dependencies: [plan]
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: security-scan}
+                - {name: failure-rate, value: '15'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'CVE-2026-1234 (critical) in a new dependency'}
+          - name: write-review
+            dependencies: [lint, unit-tests, security-scan]
+            template: reflect
+            arguments: {parameters: [{name: attempt, value: '1'}]}
+          - name: post-comment
+            dependencies: [write-review]
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: github}, {name: message, value: Review posted on the pull request}]}
+
+    # Draft, critique, and draft again until the score reaches 75 (3 attempts at most)
+    - name: reflect
+      inputs:
+        parameters:
+          - name: attempt
+      steps:
+        - - name: draft
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: 'Draft the review comments (attempt {{inputs.parameters.attempt}})'}]}
+        - - name: critique
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Critique the draft}, {name: model, value: sim-judge}]}
+        - - name: redraft
+            when: '{{steps.critique.outputs.parameters.score}} < 75 && {{inputs.parameters.attempt}} < 3'
+            template: reflect
+            arguments: {parameters: [{name: attempt, value: '{{=asInt(inputs.parameters.attempt) + 1}}'}]}
+---
+# ---- incident-triage-agent -----------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: incident-triage-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: triage
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: incident-triage-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: triage
+      steps:
+        - - name: ingest-alert
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: alertmanager}]}
+        - - name: retrieve-runbook
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: vector-search}]}
+          - name: collect-logs
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: kubectl-logs}
+                - {name: failure-rate, value: '25'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'pods "checkout-7f9c" is forbidden: cannot get resource "pods/log"'}
+          - name: collect-metrics
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: promql}]}
+        - - name: hypothesize
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Find the probable root cause}]}
+        # Confident enough: propose a remediation to a human. Otherwise: page the on-call engineer.
+        - - name: approval
+            when: '{{steps.hypothesize.outputs.parameters.score}} >= 70'
+            templateRef: {name: toolkit, template: approval}
+            arguments: {parameters: [{name: timeout, value: 30s}]}
+          - name: page-on-call
+            when: '{{steps.hypothesize.outputs.parameters.score}} < 70'
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: pager}, {name: message, value: 'Low confidence diagnosis, paging the on-call engineer'}]}
+        - - name: remediate
+            when: '{{steps.hypothesize.outputs.parameters.score}} >= 70'
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: rollout-restart}, {name: failure-rate, value: '10'}]}
+        - - name: draft-postmortem
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Draft the postmortem}]}
+---
+# ---- docs-writer-agent ---------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: docs-writer-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: write
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: docs-writer-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: write
+      dag:
+        tasks:
+          - name: list-changes
+            template: list-changes
+          - name: write-section
+            dependencies: [list-changes]
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: 'Document the {{item}} module'}]}
+            withParam: '{{tasks.list-changes.outputs.result}}'
+          - name: assemble
+            dependencies: [write-section]
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Assemble and proofread the release notes}]}
+          - name: publish
+            dependencies: [assemble]
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: techdocs-publish}
+                - {name: failure-rate, value: '30'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'docs storage quota exceeded (507 Insufficient Storage)'}
+
+    # Prints a JSON list of 2 to 5 changed modules
+    - name: list-changes
+      script:
+        image: busybox:1.37
+        command: [sh]
+        source: |
+          echo '["api","cli","sdk","web","operator"]' | cut -d , -f 1-$((RANDOM % 4 + 2)) | sed 's/[^]]$/&]/'
+---
+# ---- support-ticket-agent ------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: support-ticket-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: answer
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: support-ticket-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: answer
+      steps:
+        - - name: classify
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Classify the ticket and detect its language}, {name: model, value: sim-small}]}
+        - - name: search-knowledge-base
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: vector-search}, {name: failure-rate, value: '10'}]}
+          - name: fetch-customer
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: crm-lookup}]}
+        - - name: draft-reply
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Draft a reply grounded on the knowledge base articles}]}
+        - - name: guardrail
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: guardrail}
+                - {name: failure-rate, value: '10'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'reply blocked: it contains personal data (credit card number)'}
+        # A good draft is sent; a weak one goes to a support engineer
+        - - name: send-reply
+            when: '{{steps.draft-reply.outputs.parameters.score}} >= 65'
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: helpdesk}, {name: message, value: Reply sent to the customer}]}
+          - name: escalate
+            when: '{{steps.draft-reply.outputs.parameters.score}} < 65'
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: helpdesk}, {name: message, value: Draft assigned to a support engineer}]}
+---
+# ---- data-analysis-agent -------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: data-analysis-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: analyze
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: data-analysis-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: analyze
+      steps:
+        - - name: read-schema
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: describe-tables}]}
+        - - name: text-to-sql
+            template: generate-query
+            arguments: {parameters: [{name: attempt, value: '1'}]}
+        - - name: run-query
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: warehouse-query}, {name: failure-rate, value: '15'}]}
+        - - name: summarize
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Summarize the results in three bullet points}]}
+          - name: render-chart
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: chart-renderer}]}
+
+    # Write the query, check it against the schema, and correct it (3 attempts at most)
+    - name: generate-query
+      inputs:
+        parameters:
+          - name: attempt
+      steps:
+        - - name: write-sql
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: 'Write the SQL query (attempt {{inputs.parameters.attempt}})'}]}
+        - - name: validate-sql
+            templateRef: {name: toolkit, template: check}
+            arguments: {parameters: [{name: name, value: sql-dry-run}, {name: attempt, value: '{{inputs.parameters.attempt}}'}]}
+        - - name: correct
+            when: '{{steps.validate-sql.outputs.parameters.result}} == fail && {{inputs.parameters.attempt}} < 3'
+            template: generate-query
+            arguments: {parameters: [{name: attempt, value: '{{=asInt(inputs.parameters.attempt) + 1}}'}]}
+          - name: give-up
+            when: '{{steps.validate-sql.outputs.parameters.result}} == fail && {{inputs.parameters.attempt}} >= 3'
+            templateRef: {name: toolkit, template: fail}
+            arguments: {parameters: [{name: message, value: 'no valid query after 3 attempts: column "revenue" does not exist'}]}
+---
+# ---- dependency-upgrade-agent --------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: dependency-upgrade-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: upgrade
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: dependency-upgrade-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: upgrade
+      dag:
+        tasks:
+          - name: scan-dependencies
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: renovate-scan}]}
+          - name: plan
+            dependencies: [scan-dependencies]
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Group the outdated packages and order the upgrades}]}
+          - name: bump
+            dependencies: [plan]
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: 'bump {{item}}'}, {name: failure-rate, value: '10'}]}
+            withItems: [express, react, typescript]
+          - name: test
+            dependencies: [bump]
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: test-suite}
+                - {name: failure-rate, value: '20'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: '12 tests failed after the react 19 upgrade'}
+          - name: approval
+            dependencies: [test]
+            templateRef: {name: toolkit, template: approval}
+            arguments: {parameters: [{name: timeout, value: 30s}]}
+          - name: open-pull-request
+            dependencies: [approval]
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: github}, {name: message, value: Pull request opened with the upgrades}]}
+---
+# ---- research-agent ------------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: research-agent
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: research
+  parallelism: 3
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: research-agent
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: research
+      dag:
+        tasks:
+          - name: plan-queries
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Break the question into search queries}]}
+          - name: search
+            dependencies: [plan-queries]
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: 'web-search {{item}}'}, {name: failure-rate, value: '20'}]}
+            withItems: [market size, competitors, regulations]
+          - name: synthesize
+            dependencies: [search]
+            templateRef: {name: toolkit, template: llm}
+            arguments: {parameters: [{name: task, value: Write the report from the search results}]}
+          - name: check-citations
+            dependencies: [synthesize]
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: citation-checker}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: '2 claims have no source (possible hallucination)'}
+          - name: publish
+            dependencies: [check-citations]
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: wiki}, {name: message, value: Report published}]}
+---
+# ---- Schedules (random outcome) ------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: code-review-agent
+  namespace: demo
+spec:
+  schedules: ['*/4 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: code-review-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: code-review-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: incident-triage-agent
+  namespace: demo
+spec:
+  schedules: ['*/6 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: incident-triage-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: incident-triage-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: docs-writer-agent
+  namespace: demo
+spec:
+  schedules: ['*/10 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: docs-writer-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: docs-writer-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: support-ticket-agent
+  namespace: demo
+spec:
+  schedules: ['*/5 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: support-ticket-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: support-ticket-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: data-analysis-agent
+  namespace: demo
+spec:
+  schedules: ['*/8 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: data-analysis-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: data-analysis-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: dependency-upgrade-agent
+  namespace: demo
+spec:
+  schedules: ['*/15 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: dependency-upgrade-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: dependency-upgrade-agent
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: research-agent
+  namespace: demo
+spec:
+  schedules: ['*/12 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: research-agent
+  workflowSpec:
+    workflowTemplateRef:
+      name: research-agent
