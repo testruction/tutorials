@@ -1,0 +1,12 @@
+# One run of the db-migration workflow template:
+#   kubectl create -f ~/deploy/argo-workflows/db-migration-run.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: db-migration-
+  namespace: demo
+  labels:
+    app: db-migration
+spec:
+  workflowTemplateRef:
+    name: db-migration

@@ -12,6 +12,9 @@
         "steps": [
             {
                 "text": "step1/README.md"
+            },
+            {
+                "text": "step2/README.md"
             }
         ],
         "finish": {
@@ -26,8 +29,13 @@
                 {"file": "deploy/argo-workflows/demo-rbac.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
                 {"file": "deploy/argo-workflows/cron-workflow.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
                 {"file": "deploy/argo-workflows/failing-workflow.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
+                {"file": "deploy/argo-workflows/toolkit.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
+                {"file": "deploy/argo-workflows/ops-workflows.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
+                {"file": "deploy/argo-workflows/agentic-workflows.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
+                {"file": "deploy/argo-workflows/db-migration-run.yaml", "target": "~/deploy/argo-workflows/", "chmod": "+rw"},
                 {"file": "deploy/backstage/catalog-info.yaml", "target": "~/deploy/backstage/", "chmod": "+rw"},
-                {"file": "deploy/backstage/values.yaml", "target": "~/deploy/backstage/", "chmod": "+rw"}
+                {"file": "deploy/backstage/values.yaml", "target": "~/deploy/backstage/", "chmod": "+rw"},
+                {"file": "tools/demo-run", "target": "/usr/local/bin/", "chmod": "+x"}
             ]
         }
     },

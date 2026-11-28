@@ -5,7 +5,7 @@ metadata:
   name: demo-pipeline
   namespace: demo
 spec:
-  schedule: '*/2 * * * *'
+  schedules: ['*/2 * * * *']
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 5
   failedJobsHistoryLimit: 3

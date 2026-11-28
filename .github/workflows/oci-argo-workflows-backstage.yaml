@@ -10,7 +10,7 @@ on:
     branches: [main]
     paths:
       - backstage/00-argo-workflows-playground/containers/backstage/**
-      - .github/workflows/argo-workflows-playground-backstage.yaml
+      - .github/workflows/oci-argo-workflows-backstage.yaml
   workflow_dispatch:
 
 permissions:

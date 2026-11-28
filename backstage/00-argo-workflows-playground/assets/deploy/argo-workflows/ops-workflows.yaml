@@ -1,0 +1,117 @@
+# Simulated operations workflows of the storefront system.
+# The Backstage plugin finds the runs with the label app=<component>.
+# Like the agents, they take an `outcome` parameter: random, success or failure.
+
+# ---- nightly-backup: a scheduled job with a flaky upload ---------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: nightly-backup
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: backup
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: nightly-backup
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: backup
+      steps:
+        - - name: snapshot
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: pg-dump}]}
+        - - name: compress
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: gzip}]}
+        - - name: upload
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: s3-upload}
+                - {name: failure-rate, value: '35'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'AccessDenied: the backup role cannot write to the bucket'}
+        - - name: verify
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: restore-test}]}
+          - name: prune
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: prune-old-backups}]}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: nightly-backup
+  namespace: demo
+spec:
+  # Every 5 minutes, so that the playground has runs to show
+  schedules: ['*/5 * * * *']
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 3
+  workflowMetadata:
+    labels:
+      app: nightly-backup
+  workflowSpec:
+    workflowTemplateRef:
+      name: nightly-backup
+---
+# ---- db-migration: change approval, then rollback if anything fails ----------
+# Started on demand:
+#   kubectl create -f ~/deploy/argo-workflows/db-migration-run.yaml
+#   argo submit -n demo --from workflowtemplate/db-migration -p outcome=failure
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: db-migration
+  namespace: demo
+spec:
+  serviceAccountName: workflow
+  entrypoint: migrate
+  onExit: on-exit
+  arguments:
+    parameters:
+      - name: outcome
+        value: random
+  workflowMetadata:
+    labels:
+      app: db-migration
+  podGC:
+    strategy: OnPodSuccess
+  templates:
+    - name: migrate
+      steps:
+        - - name: plan
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: migration-plan}]}
+        - - name: change-approval
+            templateRef: {name: toolkit, template: approval}
+            arguments: {parameters: [{name: timeout, value: 30s}]}
+        - - name: apply
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: migrate-up}]}
+        - - name: smoke-test
+            templateRef: {name: toolkit, template: tool}
+            arguments:
+              parameters:
+                - {name: name, value: smoke-test}
+                - {name: failure-rate, value: '40'}
+                - {name: breaks, value: 'true'}
+                - {name: error, value: 'GET /orders returned 500 after the migration'}
+
+    # Exit handler: runs after the workflow, whatever its result
+    - name: on-exit
+      steps:
+        - - name: rollback
+            when: '{{workflow.status}} != Succeeded'
+            templateRef: {name: toolkit, template: tool}
+            arguments: {parameters: [{name: name, value: migrate-down}]}
+        - - name: report
+            templateRef: {name: toolkit, template: notify}
+            arguments: {parameters: [{name: channel, value: change-management}, {name: message, value: 'Migration {{workflow.status}}'}]}

@@ -1,0 +1,153 @@
+# Reusable steps of the simulated workflows, referenced with `templateRef`.
+# Nothing calls a real model or system: each step prints what it would do and
+# sleeps a few seconds.
+#
+# Parameters reach the scripts as environment variables, never pasted into
+# the shell code, so that quotes in messages are printed as they are.
+#
+# The result depends on the `outcome` parameter of the calling workflow:
+#   random   tools fail `failure-rate` percent of the time (scheduled runs)
+#   success  nothing fails
+#   failure  the steps marked `breaks: "true"` fail, with their `error` message
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: toolkit
+  namespace: demo
+spec:
+  templates:
+    # Simulated LLM call. Outputs a quality score: 80-99 when the outcome is
+    # success, 50-99 otherwise.
+    - name: llm
+      inputs:
+        parameters:
+          - name: task
+          - name: model
+            value: sim-large
+      outputs:
+        parameters:
+          - name: score
+            valueFrom:
+              path: /tmp/score
+      script:
+        image: busybox:1.37
+        command: [sh]
+        env:
+          - {name: MODEL, value: '{{inputs.parameters.model}}'}
+          - {name: TASK, value: '{{inputs.parameters.task}}'}
+          - {name: OUTCOME, value: '{{workflow.parameters.outcome}}'}
+        source: |
+          echo "[llm:${MODEL}] ${TASK}"
+          sleep $((RANDOM % 4 + 2))
+          if [ "${OUTCOME}" = success ]; then
+            score=$((RANDOM % 20 + 80))
+          else
+            score=$((RANDOM % 50 + 50))
+          fi
+          echo "tokens_in=$((RANDOM % 2000 + 500)) tokens_out=$((RANDOM % 800 + 100)) score=${score}"
+          echo ${score} > /tmp/score
+
+    # Simulated tool call, retried 3 times
+    - name: tool
+      inputs:
+        parameters:
+          - name: name
+          - name: failure-rate
+            value: '0'
+          - name: breaks
+            value: 'false'
+          - name: error
+            value: upstream timeout
+      retryStrategy:
+        limit: 3
+        retryPolicy: Always
+        backoff:
+          duration: 5s
+      script:
+        image: busybox:1.37
+        command: [sh]
+        env:
+          - {name: TOOL, value: '{{inputs.parameters.name}}'}
+          - {name: FAILURE_RATE, value: '{{inputs.parameters.failure-rate}}'}
+          - {name: BREAKS, value: '{{inputs.parameters.breaks}}'}
+          - {name: ERROR, value: '{{inputs.parameters.error}}'}
+          - {name: OUTCOME, value: '{{workflow.parameters.outcome}}'}
+        source: |
+          echo "[tool:${TOOL}] calling"
+          sleep $((RANDOM % 3 + 1))
+          case "${OUTCOME}" in
+            success) rate=0 ;;
+            failure) [ "${BREAKS}" = true ] && rate=100 || rate=0 ;;
+            *) rate=${FAILURE_RATE} ;;
+          esac
+          if [ $((RANDOM % 100)) -lt ${rate} ]; then
+            echo "[tool:${TOOL}] error: ${ERROR}"
+            exit 1
+          fi
+          echo "[tool:${TOOL}] ok"
+
+    # Simulated check that reports pass or fail instead of failing the step,
+    # so that the caller can loop. Passes from the second attempt when the
+    # outcome is success, never when it is failure, half of the time otherwise.
+    - name: check
+      inputs:
+        parameters:
+          - name: name
+          - name: attempt
+      outputs:
+        parameters:
+          - name: result
+            valueFrom:
+              path: /tmp/result
+      script:
+        image: busybox:1.37
+        command: [sh]
+        env:
+          - {name: CHECK, value: '{{inputs.parameters.name}}'}
+          - {name: ATTEMPT, value: '{{inputs.parameters.attempt}}'}
+          - {name: OUTCOME, value: '{{workflow.parameters.outcome}}'}
+        source: |
+          echo "[check:${CHECK}] attempt ${ATTEMPT}"
+          sleep $((RANDOM % 3 + 2))
+          case "${OUTCOME}" in
+            success) [ "${ATTEMPT}" -ge 2 ] && result=pass || result=fail ;;
+            failure) result=fail ;;
+            *) [ $((RANDOM % 2)) -eq 0 ] && result=pass || result=fail ;;
+          esac
+          echo "[check:${CHECK}] ${result}"
+          echo ${result} > /tmp/result
+
+    # Ends a branch in error, with a message
+    - name: fail
+      inputs:
+        parameters:
+          - name: message
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args: ['echo "error: ${MESSAGE}"; exit 1']
+        env:
+          - {name: MESSAGE, value: '{{inputs.parameters.message}}'}
+
+    # Human in the loop: the workflow waits, then resumes on its own (simulated
+    # approval). Resume it earlier from the Argo Workflows console.
+    - name: approval
+      inputs:
+        parameters:
+          - name: timeout
+            value: 60s
+      suspend:
+        duration: '{{inputs.parameters.timeout}}'
+
+    - name: notify
+      inputs:
+        parameters:
+          - name: channel
+          - name: message
+      container:
+        image: busybox:1.37
+        command: [sh, -c]
+        args: ['echo "[${CHANNEL}] ${MESSAGE}"']
+        env:
+          - {name: CHANNEL, value: '{{inputs.parameters.channel}}'}
+          - {name: MESSAGE, value: '{{inputs.parameters.message}}'}
