@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Prints the startup statistics and the status of the playground.
+# Shown at the end of the initialization; run it again at any time.
+set -uo pipefail
+
+KS=/ks
+STARTED=$(cat "${KS}/.init_started" 2>/dev/null || echo '')
+
+# Duration as "1m 05s"
+duration() {
+  printf '%dm %02ds' $(($1 / 60)) $(($1 % 60))
+}
+
+# Prints "<label> <time after the start>" for a progress marker
+step() {
+  local label=$1 marker=${KS}/.$2_finished
+  if [ -f "${marker}" ] && [ -n "${STARTED}" ]; then
+    printf '  %-48s %s\n' "${label}" "$(duration $(($(stat -c %Y "${marker}") - STARTED)))"
+  else
+    printf '  %-48s %s\n' "${label}" 'not finished'
+  fi
+}
+
+# Counts the workflow runs of a phase
+runs() {
+  kubectl -n demo get workflows --no-headers \
+    -o custom-columns=PHASE:.status.phase 2>/dev/null | grep -cx "$1"
+}
+
+echo
+echo '================================================================'
+if [ -n "${STARTED}" ] && [ -f "${KS}/.backstageapp_finished" ]; then
+  END=$(stat -c %Y "${KS}/.backstageapp_finished")
+  echo "  Playground ready in $(duration $((END - STARTED)))"
+else
+  echo '  Playground status'
+fi
+echo '================================================================'
+
+echo
+printf '  %-48s %s\n' 'Step' 'Ready after'
+step 'Helm' helm
+step 'Argo Workflows command line' argo-cli
+step 'MetalLB' metallb
+step 'Argo Workflows' argo-workflows
+step 'Delivery, operations and agentic workflows' demo
+step 'Backstage' backstageapp
+
+echo
+echo "  Kubernetes      $(kubectl version -o json 2>/dev/null | jq -r '.serverVersion.gitVersion' || echo n/a)," \
+  "$(kubectl get nodes --no-headers 2>/dev/null | wc -l) node(s)"
+echo "  Argo Workflows  $(argo version --short 2>/dev/null | cut -d ' ' -f 2 || echo n/a)," \
+  "$(kubectl -n demo get workflowtemplates --no-headers 2>/dev/null | grep -vc '^toolkit ') workflows," \
+  "$(kubectl -n demo get cronworkflows --no-headers 2>/dev/null | wc -l) schedules"
+echo "  Workflow runs   $(runs Succeeded) succeeded, $(runs Failed) failed," \
+  "$(runs Running) running, $(runs Pending) pending"
+
+# Backstage: pods, then the size of the catalog through the API (guest token)
+echo "  Backstage pods  $(kubectl -n backstage get pods --no-headers 2>/dev/null | awk '{print $1 " " $2}' | paste -sd ',' | sed 's/,/, /g')"
+BACKSTAGE_IP=$(kubectl -n backstage get service backstage -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+TOKEN=$(curl -fsS -m 5 -X POST "http://${BACKSTAGE_IP}:7007/api/auth/guest/refresh" \
+  -H 'Content-Type: application/json' -d '{}' 2>/dev/null | jq -r '.backstageIdentity.token // empty')
+ENTITIES=$(curl -fsS -m 5 -H "Authorization: Bearer ${TOKEN}" \
+  "http://${BACKSTAGE_IP}:7007/api/catalog/entities/by-query?limit=1" 2>/dev/null | jq -r '.totalItems // empty')
+echo "  Catalog         ${ENTITIES:-n/a} entities"
+
+echo
+if [ -f /etc/killercoda/host ]; then
+  echo "  Backstage       $(sed 's/PORT/7007/' /etc/killercoda/host)  (sign in as guest)"
+  echo "  Argo Workflows  $(sed 's/PORT/2746/' /etc/killercoda/host)"
+fi
+echo
+echo '  Start more runs with: demo-run'
+echo '================================================================'
+echo

@@ -30,3 +30,6 @@ wait_until_done "Deploying MetalLB." /ks/.metallb_finished
 wait_until_done "Deploying Argo Workflows." /ks/.argo-workflows_finished
 wait_until_done "Starting the delivery, operations and agentic workflows." /ks/.demo_finished
 wait_until_done "Deploying Backstage." /ks/.backstageapp_finished
+
+# Startup statistics and status, also available with: playground-status
+playground-status
