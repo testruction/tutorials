@@ -41,7 +41,7 @@ echo
 printf '  %-48s %s\n' 'Step' 'Ready after'
 step 'Helm' helm
 step 'Argo Workflows command line' argo-cli
-step 'LoadBalancer IP address pool' lb-pool
+step 'MetalLB' metallb
 step 'Argo Workflows' argo-workflows
 step 'Delivery, operations and agentic workflows' demo
 step 'Backstage' backstageapp

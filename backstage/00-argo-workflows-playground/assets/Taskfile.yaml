@@ -13,7 +13,7 @@ tasks:
     cmds:
       - task: install:helm
       - task: install:argo-cli
-      - task: deploy:lb-pool
+      - task: deploy:metallb
       - task: deploy:argo-workflows
       - task: deploy:apps
 
@@ -38,25 +38,36 @@ tasks:
       - argo version --short
       - touch /ks/.argo-cli_finished
 
-  deploy:lb-pool:
-    desc: Give the host IP address to the LoadBalancer services, with the Cilium LB IPAM
+  deploy:metallb:
+    desc: Deploy MetalLB and give it the host IP address as address pool
     vars:
       IP_ADDRESS:
         sh: ip route get 1.1.1.1 | grep -oP 'src \K[^ ]+'
     cmds:
+      - helm repo add metallb https://metallb.github.io/metallb
+      - helm repo update
+      - helm upgrade --install metallb metallb/metallb --namespace metallb-system --create-namespace --wait
       - |
-          # Cilium allocates the LoadBalancer IP addresses from this pool. The services share
-          # the single address of the pool through the lbipam.cilium.io/sharing-key annotation.
           kubectl apply -f - <<EOF
-          apiVersion: cilium.io/v2
-          kind: CiliumLoadBalancerIPPool
+          apiVersion: metallb.io/v1beta1
+          kind: IPAddressPool
           metadata:
-            name: host
+            name: default
+            namespace: metallb-system
           spec:
-            blocks:
-              - cidr: {{.IP_ADDRESS}}/32
+            addresses:
+              - {{.IP_ADDRESS}}/32
+          ---
+          apiVersion: metallb.io/v1beta1
+          kind: L2Advertisement
+          metadata:
+            name: default
+            namespace: metallb-system
+          spec:
+            ipAddressPools:
+              - default
           EOF
-      - touch /ks/.lb-pool_finished
+      - touch /ks/.metallb_finished
 
   deploy:argo-workflows:
     desc: Deploy Argo Workflows and a read-only account for Backstage
@@ -82,9 +93,7 @@ tasks:
             serviceType: LoadBalancer
             servicePort: {{.ARGO_WORKFLOWS_PORT}}
             serviceAnnotations:
-              lbipam.cilium.io/sharing-key: edge-endpoint
-              # Cilium shares an IP address within a namespace only: allow the backstage namespace
-              lbipam.cilium.io/sharing-cross-namespace: backstage
+              metallb.io/allow-shared-ip: edge-endpoint
           EOF
       - kubectl apply -f ${HOME}/deploy/argo-workflows/backstage-rbac.yaml
       - touch /ks/.argo-workflows_finished

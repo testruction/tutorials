@@ -46,9 +46,7 @@ backstage:
 service:
   type: LoadBalancer
   annotations:
-    lbipam.cilium.io/sharing-key: edge-endpoint
-    # Cilium shares an IP address within a namespace only: allow the argo namespace
-    lbipam.cilium.io/sharing-cross-namespace: argo
+    metallb.io/allow-shared-ip: edge-endpoint
 # Minimal PostgreSQL (Bitnami subchart): one instance, small volume.
 # The chart passes POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER and POSTGRES_PASSWORD to Backstage.
 postgresql:
